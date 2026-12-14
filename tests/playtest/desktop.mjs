@@ -50,27 +50,41 @@ await page.goto(url + '', { waitUntil: 'load', timeout: 120000 });
 await page.waitForFunction(() => ['running', 'error'].includes(document.documentElement.dataset.starhermit), null, { timeout: 90000 });
 await page.waitForTimeout(15000);
 let n = 0;
-const shot = async (t) => { await page.waitForTimeout(400); try { console.log('UI', t, JSON.stringify((await page.locator('body').ariaSnapshot({ timeout: 3000 })).slice(0, 900))); } catch (e) { console.log('UI err', e.message.slice(0, 80)); } await page.screenshot({ path: join(shots, String(++n).padStart(2, '0') + '.png') }); console.log('shot', n, t); };
-const key = async (k, hold = 90) => { await page.keyboard.down(k); await page.waitForTimeout(hold); await page.keyboard.up(k); };
-console.log('state', await page.evaluate(() => document.documentElement.dataset.starhermit + ' ' + document.body.innerText.slice(0,200)));
+const shot = async (t) => { try { await page.screenshot({ path: join(shots, String(++n).padStart(2, '0') + '.png') }); } catch {} console.log('shot', n, t); };
+const key = async (k, hold = 70) => { await page.keyboard.down(k); await page.waitForTimeout(hold); await page.keyboard.up(k); };
+const read = () => page.evaluate(() => document.body.innerText.replace(/\s+/g, ' '));
 await shot('title');
 await key('Enter'); await page.waitForTimeout(1500);
-await shot('start');
-// Run 1: weave (lane changes every ~450ms, boost periodically)
-const pats = [['ArrowLeft', 'ArrowRight'], ['ArrowRight', 'ArrowLeft', 'ArrowLeft', 'ArrowRight'], ['ArrowLeft', 'ArrowLeft', 'ArrowRight', 'ArrowRight']];
-for (let run = 0; run < 3; run++) {
-  const pat = pats[run];
-  for (let i = 0; i < 70; i++) {
-    await key(pat[i % pat.length]);
-    if (i % 9 === 4) await key('Space');
-    await page.waitForTimeout(250 + (i * 37) % 300);
-    if (i % 5 === 0) await shot(`run${run} step${i}`);
-    if (n > 60) break;
+const t0 = Date.now(); let lastSig = '', ticks = 0, phases = new Set();
+while (Date.now() - t0 < 300000 && n < 80) {
+  const t = await read();
+  const m = t.match(/Score (\d+) Speed (\d+) km\/h ([A-Za-z ]+?) (?:Pause|\S+)/);
+  const mir = t.match(/((?:[123✕▲]\S*\s*){3})\s*◀ Left/) || t.match(/Progress\s*((?:\S+\s+){2,6}?)◀/);
+  if (/Score \d+ Speed \d+ km\/h/.test(t) && !/Crashed|Stage complete|Finish/i.test(t)) {
+    // live run: parse the lane mirror, "1 ▲ 2 3" style: cells separated by spaces, ✕ marks hazards
+    const seg = (t.match(/Boost.*?(?=Lane \d of 3|$)/) || [''])[0];
+    const mm = t.match(/km\/h (?:Boost ready|Boosting|[A-Za-z ]*?) ?(1 .*?) Lane Sprint/) || t.match(/km\/h .*?(1 [^L]*)/);
+    const cells = mm ? mm[1].split(' ') : [];
+    // cells like "1","▲","2" ... find lane tokens
+    let lane = -1; const haz = [false, false, false]; let cur = 0;
+    for (const c of cells) { if (/^[123]$/.test(c)) cur = +c - 1; if (c === '▲') lane = cur; if (c === '✕') haz[cur] = true; }
+    phases.add('run');
+    if (lane >= 0 && haz[lane]) {
+      const options = [lane - 1, lane + 1].filter((l) => l >= 0 && l < 3 && !haz[l]);
+      if (options.length) await key(options[Math.floor(Math.random() * options.length)] < lane ? 'ArrowLeft' : 'ArrowRight');
+    }
+    if (/Boost ready/.test(t) && ticks % 6 === 0) await key('Space');
+    if (ticks % 40 === 0) { await shot('run ' + (m ? m[0] : '') + ' ' + cells.join('')); }
+    ticks++;
+    await page.waitForTimeout(60);
+    continue;
   }
-  await shot(`run${run} end`);
-  await page.waitForTimeout(3000); await shot('results?');
-  if (run === 1) { await key('Escape'); await page.waitForTimeout(600); await shot('pause'); await key('Escape'); }
-  await key('r'); await page.waitForTimeout(1200);
+  const sig = t.slice(0, 300);
+  if (sig !== lastSig) { console.log('SCREEN', sig); lastSig = sig; await shot('screen'); }
+  // menus / results: press Enter on focus (Next stage / Retry / Play)
+  await page.waitForTimeout(1200);
+  await key('Enter'); await page.waitForTimeout(1500);
 }
+await shot('final');
 console.log('problems', JSON.stringify(problems));
 await close(); server.close();

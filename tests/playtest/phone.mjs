@@ -53,12 +53,12 @@ await shot('title');
 console.log('buttons:', await buttons());
 await tapBtn(/how to play/i); await page.waitForTimeout(800); await shot('how to play');
 console.log('buttons:', await buttons());
-for (let k = 0; k < 4 && !(await buttons()).some((x) => /play stage/i.test(x)); k++) { await tapBtn(/back/i); await page.waitForTimeout(1500); }
+for (let k = 0; k < 4 && !(await buttons()).some((x) => /play stage/i.test(x)); k++) { const bb = await page.getByRole('button', { name: /back/i }).first().boundingBox(); console.log('back bbox', JSON.stringify(bb)); if (k % 2 === 0) await tapBtn(/back/i); else await tapXY(73, 596); await page.waitForTimeout(2000); }
 await shot('after back');
 await tapBtn(/play stage/i); await page.waitForTimeout(2500); await shot('run1 start (idle: expect lose)');
 for (let i = 0; i < 5; i++) { await page.waitForTimeout(2000); await shot('run1 idle ' + i); const b = await buttons(); if (b.some((x) => /retry|next|again/i.test(x))) break; }
 console.log('buttons:', await buttons());
-for (let attempt = 0; attempt < 2; attempt++) {
+for (let attempt = 0; attempt < 1; attempt++) {
   if (!(await tapBtn(/retry|play again|next stage/i))) await tapBtn(/play stage/i);
   await page.waitForTimeout(1200);
   await shot(`attempt ${attempt} start`);
@@ -71,6 +71,24 @@ for (let attempt = 0; attempt < 2; attempt++) {
     if (bs.some((x) => /retry|next stage/i.test(x))) { await shot(`attempt ${attempt} results`); console.log('results buttons', bs); break; }
   }
   await page.waitForTimeout(500);
+}
+// Bot attempt: read the lane mirror (accessible text) and dodge to a lane without a hazard.
+if (!(await buttons()).some((x) => /pause/i.test(x))) { await tapBtn(/retry|play again|next stage/i); await page.waitForTimeout(2500); }
+let cur = 1;
+for (let t = 0; t < 120; t++) {
+  const txt = await page.evaluate(() => document.body.innerText);
+  const cells = [...txt.matchAll(/^\s*([123])( ▲)?( ✕)?\s*$/gm)].map((m) => ({ lane: +m[1] - 1, me: !!m[2], bad: !!m[3] }));
+  if (t === 0) console.log('mirror text', JSON.stringify(txt.slice(0, 200)), JSON.stringify(cells));
+  const me = cells.find((c) => c.me); if (me) cur = me.lane;
+  if (cells.length === 3 && cells[cur].bad) {
+    const free = cells.filter((c) => !c.bad).sort((a, b) => Math.abs(a.lane - cur) - Math.abs(b.lane - cur))[0];
+    if (free) await tapXY(free.lane < cur ? 100 : 290, 450);
+  }
+  if (t === 10) await tapXY(195, 810);
+  if (t % 10 === 0) await shot('bot t' + t);
+  await page.waitForTimeout(150);
+  const bs = await buttons();
+  if (bs.some((x) => /retry|next stage/i.test(x))) { await shot('bot results'); console.log('bot results buttons', bs); break; }
 }
 await shot('final');
 await close(); server.close();
