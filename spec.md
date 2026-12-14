@@ -7,7 +7,7 @@
 | Genre | Single-player arcade lane-switching racer, short stages |
 | Players | 1; scores posted to the StarHermit high-score board |
 | Session length | 25–70 s per stage; 3–10 min per sitting |
-| Platforms | StarHermit engine 1.55.0 (host API 1.55): the native StarHermit client and browsers (the engine's web runtime), desktop and mobile, portrait and landscape |
+| Platforms | StarHermit engine 1.62.0 (host API 1.62), native and web, desktop and mobile |
 | Rendering | `starhermit:scene` (three.js-like) road under an immediate-mode `starhermit:ui` shell |
 | Simulation | Fixed 60 Hz deterministic step on the runtime's fixed updates, seeded PRNG, replayable |
 
@@ -15,7 +15,7 @@
 
 | Path | Responsibility |
 |---|---|
-| `starhermit.txt` | Manifest: `engine.entry=native/main.ts`, `engine.version=1.55.0`, `engine.minor=55`, capabilities `platform,storage,clipboard`, `control.*` keys and `engine.gamepad.*` pads per action, `server=score-script.js`. |
+| `starhermit.txt` | Manifest with `engine.entry=native/main.ts`, API 1.62, controls, and `server=score-script.js`. |
 | `index.html`, `starhermit-files.json` | The engine's web loader and file index, written by `npm run package` (never edit; re-run after every change). |
 | `native/main.ts` | Entry: phase machine (title with attract scene → play ⇄ paused → results), input, fixed-step loop, results, lifecycle. |
 | `native/screens.ts` | Every screen and the HUD in `starhermit:ui`. |
@@ -24,24 +24,24 @@
 | `native/platform.ts` | Progress save and cloud merge, old-save migration, player/avatar/invite, server clock, score posting. |
 | `native/audio.ts`, `native/i18n.ts`, `native/style.ts`, `native/game.ts` | Sound clips per event; locale from the runtime; UI style registration and high-contrast tokens; types over the pure modules. |
 | `src/rules.js` | Pure rules: state, legality, fixed step, collision, scoring, hashing, PRNG. |
-| `src/content.js` | 40 authored stages, Daily stage, 5 themes, offline validator and reference solver. |
+| `src/content.js` | Journey stages, Daily errands, the weekly course, mission targets, garage cars, themes and the reference solver. |
 | `src/session.js` | Command log, fixed-step advance, replay envelope, snapshots, replay verification. |
 | `src/progress.js` | The progress document: normalize, merge, old cloud doc, bests, unlocks. |
 | `assets/strings.json` | String tables in the nine required locales and complete regional variants, read by the engine's `strings`; account lines are its `starhermit.*`. |
 | `assets/ui-style.json` | `tools/ui-style.css` converted by `starhermit css` (`npm run css`). |
 | `assets/textures/*.png` | Asphalt and verge detail maps baked from the old canvas painters (`tools/bake-textures.mjs`). |
-| `score-script.js` | Server script: range-checks a run's `high-score` and returns it (the only source of leaderboard scores). |
+| `score-script.js` | Server script for score and weekly time submissions. Run `node tools/weekly-authority.mjs` after rules changes to regenerate its replay simulation. |
 | `tests/`, `tools/` | Node tests, engine checks and play scripts; packaging, CSS, texture bake, play-script generator, browser play (left out of the package). |
 
 ## 2. Design pillars
 
-**1. The road is the interface.** Everything a player must decide is visible in the 170 m of track ahead: which lanes are blocked, where the next pad sits, how far the finish is. This rules in a chase camera with a long, uncluttered sightline and pooled, high-contrast car silhouettes. It rules out minimaps, off-screen warnings, and any hazard that appears inside the reaction window without warning.
+**1. Read the road.** The chase camera shows blockers, pads and the finish. A low-visibility course shortens the road view and the mirror's warning distance. The pursuit car is marked and its lane appears on the HUD when it closes in.
 
-**2. One charge, one decision.** Boost is not a resource to spam: 2.2 s of thrust, then a 6.0 s lockout (`TUNING` in `rules.js`). This rules in pads that top the charge up as a reward for lane discipline, and a HUD chip that always states ready/active/cooldown. It rules out held-throttle steering, fuel meters, and any per-frame skill that a touch player cannot perform.
+**2. Time the boost.** The Original has 2.2 seconds of thrust followed by a six-second lockout. Other earned cars change the thrust duration. A pad extends the active boost without spending the manual charge.
 
-**3. Fair speed.** Layout generation guarantees at least one open lane per row and never lets row speed decrease with distance, so two rows can never close into a wall (`buildLayout`). This rules in aggressive difficulty scaling through row spacing and double-blocked rows. It rules out random unavoidable deaths — and every one of the 40 stages is proved finishable without boosting by a solver that runs in `npm test`.
+**3. Traffic has readable patterns.** Every generated row leaves a lane open. Oncoming cars get a single-blocker row and long trucks reserve clearance from neighboring rows. The reference solver checks that Journey stages can be finished without manually activating boost.
 
-**4. A crash must be legible in retrospect.** Death is instant, but the results screen breaks the score into five named components and states the elapsed time. This rules in a numbers-first results table and a persistent per-stage best. It rules out unexplained totals, hidden multipliers, and score inflation from cosmetic play.
+**4. A crash must be legible in retrospect.** Results show the score components, elapsed time and the best result for the mode.
 
 **5. The road is never the only channel.** The HUD, the three-cell lane mirror (player ▲ and hazard ✕ every tick), screen-reader announcements and every menu are accessible UI widgets. This rules out colour-only hazard signalling and hover-dependent controls.
 
@@ -63,7 +63,7 @@ Owner of every rule below: `src/rules.js`, unless stated.
 
 - **Road:** 3 lanes, 2.4 m apart (`LANE_WIDTH`), lane index 0–2, player starts in lane 1.
 - **Player:** `{ lane, position (m), speed (m/s), boostActive, boostTimer, boostReadyAt }`. Starts at 18 m/s.
-- **Traffic:** rows generated every `stage.rowSpacing` metres from z = 140 m to `length + 60`. Each row blocks 1 lane, or 2 with probability `stage.doubleBlockChance`. Cars carry `{ row, lane, z, speed, passed, hue }` and drive forward at their row speed.
+- **Traffic.** Later stages mix forward cars, oncoming cars, long trucks that span neighboring rows, and a pursuit car that approaches from behind. A crash checks the full length of each vehicle.
 - **Boost pads:** placed with probability `stage.padChance` in the last lane of the shuffled row order, at `z + spacing/2`.
 
 ### Legal actions (`isLegalAction`)
@@ -118,13 +118,18 @@ There is no undo (the simulation is continuous and real-time) and no hint system
 |---|---|---|---|
 | Journey | "Play stage N" | Highest unlocked stage (`progress.highestStage`, capped at 40) | Finishing unlocks the next stage; the results screen offers "Next stage". |
 | Practice | "Practice stage 1" | Stage 1 | Always the tutorial stage; no unlock pressure, best score still recorded. |
-| Daily | "Daily challenge" | `getDailyStage(platform.now())` | One shared seed per UTC day, fixed 1400 m, kept in a separate `dailyBest` map, never unlocks stages. |
+| Daily | "Daily challenge" | One shared 1400 m route per UTC day | Three seeded errands track clean finishes, boost close passes and boost activations. |
+| Missions | "Drive events" | Three fixed courses | Finish the course and meet the displayed target. |
+| Time Trial | "Drive events" | Any unlocked stage | Repeat a stage with the Original and race a ghost recreated from your previous fastest finish. |
+| Weekly | "Drive events" | The same route from Monday to Sunday UTC | Signed-in finish times are replayed on the server and ranked on the weekly reset board. Guests can race and save their best locally. |
 
 **Curve.** Across stages 1→40, `t` runs 0→1: length 900→1800 m, row spacing 78→44 m, double-block chance 0.10→0.65, pad chance 0.50→0.30, traffic 12–20 → 18–28 m/s, par time = length/30 s, theme cycling through the five palettes. Difficulty therefore comes from a shrinking reaction window and denser walls, not from raising the player's speed.
 
 **Daily content.** The day key is `YYYY-MM-DD` UTC and the seed hashes `lane-sprint/v2/daily/<key>`; spacing (50–70 m) and double-block chance (0.25–0.60) are derived from the seed. Days are immutable once published; the day comes from the platform's clock (`serverNow()`) when it has answered, else the device's UTC date.
 
-**Unlocks** are stage access only. There is no currency, no cosmetic shop and no stat progression.
+The garage unlocks cars after Journey milestones. Select an earned car before a run and receive its book stamp on the first finish with it. Time Trial and Weekly use the Original.
+
+Boost goals count both activating boost by hand and driving over a boost pad.
 
 ## 6. Controls and interaction
 
@@ -157,7 +162,7 @@ Panels are centred, at most 560 px wide, and scroll inside when taller than the 
 
 **Shape language and motion** are the browser build's: chunky cars (rounded bodies with lights, hubs and bumpers on detailed scenery; the player `#ffcc33` with a spoiler), teal pads with white chevrons, lane-change banking, the 5.4 m-high chase camera pulling back 2.2 m while boosting, a crash roll and shake, speed lines and additive exhaust while boosting, pulsing pads, an idle bob.
 
-**Graphics levels.** The runtime's Options choose a graphics level (Auto by the device). Shadows and their map size, AO, bloom, the grade and anti-aliasing are the level's own (`levelSettings()`, the engine's table every StarHermit game reads; the table shows each tier's anchor level, and levels above an anchor raise them, e.g. High at stellar gets 4096 shadows and full-resolution AO); `native/quality.ts` maps the level's quality tier to the old art presets:
+**Graphics.** StarHermit 1.62 offers Auto and Custom. The game uses the detected level's art presets and requests the level's shadows, ambient occlusion, bloom, grade and anti-aliasing. The runtime applies the player's Custom caps to those requests.
 
 | Tier | Shadows | AO | Bloom / grade | AA | Reflections | Scenery detail | Boost effects | Materials, LOD, trees, cloud octaves |
 |---|---|---|---|---|---|---|---|---|

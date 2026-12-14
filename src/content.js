@@ -2,13 +2,30 @@
 'use strict';
 
 import {
-	buildLayout, hashSeed, LANE_COUNT, CAR_LENGTH,
-	createInitialState, applyAction, step, isTerminal, terminalReason,
+	buildLayout, hashSeed, LANE_COUNT, CAR_LENGTH, TUNING, weeklyRun,
+	createInitialState, applyAction, laneClearance, step, isTerminal, terminalReason,
 } from './rules.js';
 
 export const CONTENT_VERSION = 2;
 
 export const STAGE_COUNT = 40;
+export const CARS = [
+	{ id: 'original', unlockStage: 1, boostDuration: TUNING.BOOST_DURATION, color: 0xffcc33 },
+	{ id: 'swift', unlockStage: 2, boostDuration: 1.9, color: 0x78e5ef },
+	{ id: 'tourer', unlockStage: 5, boostDuration: 2.5, color: 0xff7847 },
+	{ id: 'storm', unlockStage: 9, boostDuration: 2.8, color: 0xb5a0ff },
+];
+
+export const GOALS = [
+	{ id: 'clean', metric: 'finished', target: 1, stage: 3 },
+	{ id: 'close', metric: 'closePasses', target: 4, stage: 6 },
+	{ id: 'boost', metric: 'boostCount', target: 4, stage: 10 },
+];
+
+export function goalProgress(goal, state) {
+	const count = goal.metric === 'boostCount' ? state.boostCount + state.padsCollected : Number(state[goal.metric]);
+	return Math.min(goal.target, count);
+}
 
 const THEMES = [
 	{ id: 'coastal', sky: 0x8fd4ff, road: 0x39404e, fog: 0xa8dcff, accent: 0x2fd6c8 },
@@ -45,14 +62,22 @@ export function getStage(index) {
 		checkpoints: 4,
 		parTime: Math.round(length / 30),
 		theme: THEMES[(i - 1) % THEMES.length].id,
+		visibility: i > 1 && i % 5 === 3 ? 94 : i >= 9 && i % 5 === 4 ? 78 : undefined,
+		oncoming: i >= 5,
+		trucks: i >= 8,
+		pursuit: i >= 10 && i % 4 === 2,
 		contentVersion: CONTENT_VERSION,
 	};
 }
 
 /** Daily challenge: one shared seed and ruleset per UTC day. */
-export function getDailyStage(utcMillis) {
+function dateKey(utcMillis) {
 	const d = new Date(utcMillis);
-	const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+	return d.toISOString().slice(0, 10);
+}
+
+export function getDailyStage(utcMillis) {
+	const key = dateKey(utcMillis);
 	const seed = hashSeed(`lane-sprint/v${CONTENT_VERSION}/daily/${key}`);
 	const t = (seed % 1000) / 1000;
 	return {
@@ -69,7 +94,20 @@ export function getDailyStage(utcMillis) {
 		checkpoints: 4,
 		parTime: Math.round(1400 / 30),
 		theme: THEMES[seed % THEMES.length].id,
+		goals: GOALS.map(goal => ({
+			...goal,
+			target: goal.metric === 'finished' ? 1 : 3 + seed % (goal.metric === 'closePasses' ? 2 : 3),
+		})),
 		contentVersion: CONTENT_VERSION,
+	};
+}
+
+export function getWeeklyStage(utcMillis) {
+	const stage = weeklyRun(utcMillis);
+	const key = dateKey(stage.startMs);
+	return {
+		...stage, id: `weekly-${key}`, weekKey: key, contentVersion: CONTENT_VERSION,
+		theme: THEMES[stage.seed % THEMES.length].id,
 	};
 }
 
@@ -107,16 +145,7 @@ export function validateStage(stage) {
 export function solveStage(stage) {
 	const state = createInitialState(stage);
 	const LOOKAHEAD = 55;
-	const clearance = (lane) => {
-		let best = Infinity;
-		for (const car of state.traffic) {
-			if (car.lane !== lane) continue;
-			const gap = car.z - state.position;
-			if (gap < -CAR_LENGTH) continue;
-			if (gap < best) best = gap;
-		}
-		return best;
-	};
+	const clearance = lane => laneClearance(state, lane);
 	let guard = 0;
 	while (!isTerminal(state) && guard++ < 60000) {
 		if (clearance(state.lane) < LOOKAHEAD) {
@@ -130,8 +159,13 @@ export function solveStage(stage) {
 			}
 			if (target !== state.lane) {
 				const next = target < state.lane ? state.lane - 1 : state.lane + 1;
-				if (clearance(next) > CAR_LENGTH * 2.5) {
-					applyAction(state, target < state.lane ? 'lane_left' : 'lane_right');
+				if (clearance(next) > CAR_LENGTH * 2.5) applyAction(state, target < state.lane ? 'lane_left' : 'lane_right');
+				else {
+					// If the middle lane is briefly occupied, time the crossing relative to impact.
+					const nextGap = clearance(next);
+					if (bestGap > LOOKAHEAD && nextGap > 1 && clearance(state.lane) < 10) {
+						applyAction(state, target < state.lane ? 'lane_left' : 'lane_right');
+					}
 				}
 			}
 		}

@@ -20,7 +20,7 @@ import {
 } from "starhermit:platform";
 import { saves, settings as store } from "starhermit:storage";
 import type { ImageBitmap } from "starhermit:canvas";
-import { Prog, type Progress } from "./game.ts";
+import { Content, Prog, Rules, type Progress, type Session } from "./game.ts";
 
 export type { Progress };
 
@@ -43,9 +43,7 @@ export function saveNow(opts: { replaceForeign?: boolean } = {}): void {
 function adopt(other: unknown): boolean {
   const next = Prog.merge(live, other);
   if (JSON.stringify(next) === JSON.stringify(live)) return false;
-  live.highestStage = next.highestStage;
-  live.bestScores = next.bestScores;
-  live.dailyBest = next.dailyBest;
+  live = next;
   saveNow();
   return true;
 }
@@ -128,5 +126,29 @@ export function nowMs(): number {
 /** Signed in only: post a finished run's total through score-script.js; { posted, rank }. Never rejects. */
 export async function postLeaderboard(total: number): Promise<{ posted: boolean; rank: number | null }> {
   const r = await leaderboards.submitScore("high-score", Math.max(0, Math.round(total)));
+  return { posted: r.accepted, rank: r.rank };
+}
+
+const WEEKLY_BOARD = "weekly-finish";
+export async function weeklyLeaders() {
+  try {
+    const board = (await leaderboards.list()).find((item) => item.key === WEEKLY_BOARD);
+    if (!board) return null;
+    return (await leaderboards.entries(board.id, { pageSize: 5 })).items;
+  } catch {
+    return null;
+  }
+}
+
+export async function postWeekly(session: Session): Promise<{ posted: boolean; rank: number | null }> {
+  const { state, stage, replay } = session;
+  if (!state.finished || stage.id !== Content.getWeeklyStage(nowMs()).id) return { posted: false, rank: null };
+  const r = await leaderboards.submitScore(WEEKLY_BOARD, {
+    score: Math.round(state.tick * Rules.DT * 1000),
+    evidence: {
+      seed: stage.seed,
+      commands: replay.commands.map(({ tick, actionId }) => tick * 3 + (actionId === "lane_left" ? 0 : actionId === "lane_right" ? 1 : 2)),
+    },
+  });
   return { posted: r.accepted, rank: r.rank };
 }

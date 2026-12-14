@@ -30,12 +30,13 @@ import { frame } from "starhermit:engine";
 import { requestRebind } from "starhermit:input";
 import * as draw from "starhermit:draw";
 import * as ui from "starhermit:ui";
-import { Prog, Rules } from "./game.ts";
+import { Content, Prog, Rules } from "./game.ts";
 import { t } from "./i18n.ts";
 import * as platform from "./platform.ts";
 import {
-  app, back, command, copyInvite, hudRects, keysFor, leaderboardLine, nextStage, openPage, pauseRun, playDaily, playNext, playPractice,
-  playing, progress, quit, restart, resumeRun, signIn, stageLabel, touchOnly,
+  app, back, command, copyInvite, goalCount, goalText, hudRects, keysFor, leaderboardLine, nextStage, openPage, pauseRun,
+  playDaily, playMission, playNext, playPractice, playTrial, playWeekly, playing, progress, quit, restart, resumeRun, selectCar,
+  selectedCar, signIn, stageLabel, touchOnly,
 } from "./main.ts";
 
 // ------------------------------------------------------------------ layout
@@ -94,6 +95,8 @@ function drawScreensImmediate(): void {
       case "title": page("title", L, titleScreen); break;
       case "help": page("help", L, helpScreen); break;
       case "settings": page("settings", L, settingsScreen); break;
+      case "events": page("events", L, eventsScreen); break;
+      case "garage": page("garage", L, garageScreen); break;
     }
   }
   if (app.focusNext) {
@@ -158,12 +161,58 @@ function titleScreen(w: number, L: Layout): void {
     { id: "btn-play", text: t("play", { n: Prog.nextStage(progress()) }), style: "btn-primary", act: playNext },
     { id: "btn-daily", text: t("daily"), act: playDaily },
     { id: "btn-practice", text: t("practice"), act: playPractice },
+    { id: "btn-events", text: t("events"), act: () => openPage("events") },
+    { id: "btn-garage", text: t("garage"), act: () => openPage("garage") },
     { id: "btn-help", text: t("help"), act: () => openPage("help") },
     { id: "btn-settings", text: t("settings"), act: () => openPage("settings") },
   ];
   if (platform.inviteLink()) list.push({ id: "btn-invite", text: t("starhermit.invite"), act: copyInvite });
   if (!platform.signedIn()) list.push({ id: "btn-signin", text: t("starhermit.signIn"), act: signIn });
   flow("title-menu", list, w);
+}
+const seconds = (s: number): string => `${s.toFixed(2)} s`;
+function eventsScreen(w: number): void {
+  const doc = progress();
+  flow("events-nav", [{ id: "btn-back", text: t("back"), act: back }], w);
+  const weekly = Content.getWeeklyStage(platform.nowMs());
+  heading("h2", t("weekOf", { date: weekly.weekKey! }), w);
+  flow("weekly-entry", [{ id: "btn-weekly", text: t("weekly"), act: playWeekly }], w);
+  if (app.weekly === "loading") para(t("rankLoading"), w);
+  else if (app.weekly === null) para(t("rankUnavailable"), w);
+  else if (app.weekly.length === 0) para(t("rankEmpty"), w);
+  else for (const entry of app.weekly) para(`#${entry.rank}  ${entry.displayName}  ${seconds(entry.score / 1000)}`, w);
+  heading("h2", t("timeTrial"), w);
+  flow("trial-stages", Array.from({ length: Prog.nextStage(doc) }, (_, i) => {
+    const n = i + 1;
+    const prior = doc.trials[`stage-${n}`];
+    return {
+      id: `btn-trial-${n}`,
+      text: t("stage", { n }) + (prior ? ` · ${seconds(prior.ticks * Rules.DT)}` : ""),
+      act: () => playTrial(n),
+    };
+  }), w);
+  heading("h2", t("missions"), w);
+  flow("missions", Content.GOALS.map((goal) => ({
+    id: `btn-mission-${goal.id}`,
+    text: goalText(goal) + (doc.cleared[`mission-${goal.id}`] ? " ✓" : ""),
+    act: () => playMission(goal),
+  })), w);
+  const daily = Content.getDailyStage(platform.nowMs());
+  heading("h2", t("dailyErrands"), w);
+  for (const goal of daily.goals ?? []) para(goalText(goal) + (doc.cleared[`${daily.dayKey}-${goal.id}`] ? " ✓" : ""), w);
+  flow("daily-entry", [{ id: "btn-daily-errands", text: t("daily"), act: playDaily }], w);
+}
+function garageScreen(w: number): void {
+  heading("h2", t("garage"), w);
+  const doc = progress();
+  const selected = selectedCar();
+  const names: Record<string, string> = { original: "Original", swift: "Swift", tourer: "Tourer", storm: "Storm" };
+  for (const car of Content.CARS) {
+    const label = `${names[car.id]} · ${t("carBoost", { s: car.boostDuration.toFixed(1) })}${doc.cleared[`stamp-${car.id}`] ? " · " + t("carStamped") : ""}`;
+    if (car.unlockStage > doc.highestStage) para(`${label} · ${t("carLocked", { n: car.unlockStage - 1 })}`, w);
+    else button({ id: `btn-car-${car.id}`, text: selected.id === car.id ? `✓ ${label}` : label, act: () => selectCar(car), style: selected.id === car.id ? "btn-primary" : "btn" }, w);
+  }
+  flow("garage-nav", [{ id: "btn-back", text: t("back"), act: back }], w);
 }
 function helpScreen(w: number): void {
   heading("h2", t("help"), w, "help-h");
@@ -198,10 +247,12 @@ function boostView(): { label: string; state: "ready" | "cooldown" | "active" } 
 /** Lanes with traffic inside the reaction window, for the HUD mirror (index.js hazardLanes). */
 function hazardLanes(): number[] {
   const st = app.session!.state;
+  const range = Math.min(55, (app.stage!.visibility ?? 120) * 0.55);
   const out: number[] = [];
   for (const car of st.traffic) {
     const gap = car.z - st.position;
-    if (gap > 0 && gap < 55 && !out.includes(car.lane)) out.push(car.lane);
+    const edge = Rules.CAR_LENGTH * car.scale / 2;
+    if (gap > -edge && gap - edge < range && !out.includes(car.lane)) out.push(car.lane);
   }
   return out;
 }
@@ -263,11 +314,19 @@ function hud(L: Layout, interactive: boolean): void {
             { style: me ? "lane-player" : danger ? "lane-hazard" : "lane-cell", width: (cw - 12) / 3, align: "center" });
         }
       }, { spacing: 6, width: cw });
+      const goals = app.stage!.goals ?? [];
+      if (goals.length > 0) {
+        const summary = goals.map((goal) => `${goalText(goal)} ${goalCount(goal, st)}/${goal.target}`).join(" · ");
+        para(summary, w, "hud-player", "hud-goals");
+      }
+      const pursuer = st.traffic.find((car) => car.kind === "pursuit" && car.z > st.position - 55);
+      if (pursuer) para(t("pursuitWarning", { n: pursuer.lane + 1 }), w, "hud-player", "hud-pursuit");
+      if (app.ghost) para(t("ghostActive"), w, "hud-player", "hud-ghost");
     }, { spacing: 8, width: w, align: "center" }));
   };
   draw.box(0, 0, f.width, Math.min(f.height, (L.phone ? 150 : 120) * L.sc + f.safeArea.top), "hud-shade");
   r();
-  if (interactive) rect({ x: 0, y: 0, width: f.width, height: (L.phone ? 130 : 110) * L.sc + f.safeArea.top });
+  if (interactive) rect({ x: 0, y: 0, width: f.width, height: (L.phone ? 155 : 135) * L.sc + f.safeArea.top });
 }
 /** style.css #touch-controls: Left / Boost / Right at the bottom thumb zone (slimmer with a mouse). */
 function tray(L: Layout): void {
@@ -318,8 +377,11 @@ function resultsPanel(w: number, L: Layout): void {
   if (r.finished && !L.short && !ui.preferences().highContrast) art("art-finish", w, 1024 / 346);
   const rows: [string, number][] = [
     [t("breakdownDistance"), r.breakdown.distance], [t("breakdownPasses"), r.breakdown.passes], [t("breakdownPads"), r.breakdown.pads],
-    [t("breakdownTime"), r.breakdown.timeBonus], [t("breakdownFinish"), r.breakdown.finishBonus], [t("breakdownTotal"), r.breakdown.total],
+    [t("breakdownTime"), r.breakdown.timeBonus], [t("breakdownFinish"), r.breakdown.finishBonus],
   ];
+  if (r.breakdown.closePasses) rows.push([t("closePassBonus"), r.breakdown.closePasses]);
+  if (r.breakdown.oncoming) rows.push([t("oncomingBonus"), r.breakdown.oncoming]);
+  rows.push([t("breakdownTotal"), r.breakdown.total]);
   ui.column("breakdown", () => rows.forEach(([k, v], i) => {
     const total = i === rows.length - 1;
     ui.row(`bd-${i}`, () => {
@@ -328,10 +390,13 @@ function resultsPanel(w: number, L: Layout): void {
       ui.style(__l10nStyle(total ? "dd-total" : "dd")).id(`bd-${i}-v`).label(String(v));
     }, { width: w, align: "center", style: "row-rule" });
   }), { spacing: 0, width: w });
-  para(`${t("elapsed")}: ${r.elapsed.toFixed(1)}s · ${t("best")}: ${r.best}`, w, "body", "results-meta");
+  const best = app.mode === "trial" || app.mode === "weekly" ? (r.best ? seconds(r.best) : "—") : String(r.best);
+  para(`${t("elapsed")} ${seconds(r.elapsed)} · ${t("best")} ${best}`, w, "body", "results-meta");
+  for (const goal of r.goals) para(`✓ ${goalText(goal)}`, w, "new-best");
+  if (r.newStamp) para(t("stampEarned"), w, "new-best", "results-stamp");
   const lb = leaderboardLine();
   if (lb) para(lb, w, "body", "results-lb");
-  if (r.newBest) para(t("newBest"), w, "new-best", "results-new-best");
+  if (r.newBest) para(app.mode === "trial" || app.mode === "weekly" ? t("newFastest") : t("newBest"), w, "new-best", "results-new-best");
   const list: { id: string; text: string; style?: string; act: () => void }[] = [];
   const next = r.finished && r.hasNextStage;
   if (next) list.push({ id: "btn-results-first", text: t("nextStage"), style: "btn-primary", act: nextStage });

@@ -1,5 +1,5 @@
 # Stage 1 driven to the finish by the bot of tools/gen-plays.mjs (generated: do not edit), its total
-# checked on the results (2123); then Next stage, Pause, Restart, a crash on stage 2 by holding the
+# checked on the results (2233); then Next stage, Pause, Restart, a crash on stage 2 by holding the
 # middle lane, and Quit to title.
 until 300 Lane Sprint
 frames 30
@@ -15,7 +15,7 @@ frames 491
 key Space 1
 until 600 Stage complete
 frames 20
-expect 2123
+expect 2233
 save stage-1-results
 click =Next stage
 until 60 Stage 2
@@ -39,4 +39,10 @@ until 60 Resume
 frames 10
 click =Quit to title
 until 60 Play stage 2
+frames 10
+click =Garage
+until 60 Original
+expect Stamped
+click =Swift · 1.9 s boost
+until 60 ✓ Swift
 frames 10

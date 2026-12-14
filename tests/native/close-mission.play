@@ -1,0 +1,26 @@
+# Finish Stage 6 after boosting past adjacent traffic and check the mission badge.
+until 300 Lane Sprint
+frames 30
+click =Drive events
+until 60 Make 4 boost close passes
+click =Make 4 boost close passes
+until 60 Boost ready
+frames 356
+key ArrowLeft 1
+frames 52
+key Space 1
+frames 40
+key KeyD 1
+frames 385
+key ArrowLeft 1
+frames 61
+key Space 1
+frames 452
+key KeyD 1
+frames 146
+key Space 1
+until 900 Stage complete
+frames 20
+expect Close-pass bonus
+expect ✓ Make 4 boost close passes
+save close-mission

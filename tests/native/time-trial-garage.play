@@ -1,0 +1,33 @@
+# Finish the tutorial Time Trial, retry it against the personal-best ghost and check the garage stamp.
+until 300 Lane Sprint
+frames 30
+click =Drive events
+until 60 Time Trial
+click =Stage 1
+until 60 Boost ready
+frames 286
+key ArrowLeft 1
+frames 0
+key Space 1
+frames 490
+key Space 1
+frames 491
+key Space 1
+until 600 Stage complete
+frames 20
+expect Garage stamp earned
+save trial-finish
+click =Retry stage
+until 60 Personal-best ghost
+frames 90
+save trial-ghost
+key Escape 1
+until 60 Resume
+frames 10
+click =Quit to title
+until 60 Lane Sprint
+click =Garage
+until 60 Original
+expect Stamped
+expect Finish stage 1 to unlock
+frames 10

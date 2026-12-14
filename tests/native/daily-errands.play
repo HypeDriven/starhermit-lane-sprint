@@ -1,0 +1,13 @@
+# viewport 390x844@3
+# Start the shared Daily course and check the live clean-finish, close-pass and boost goals.
+until 300 Lane Sprint
+frames 30
+touch =Daily challenge
+until 60 Boost ready
+expect Finish without crashing
+expect boost close passes
+expect Activate boost
+touch =Boost
+frames 15
+expect 1/
+save daily-errands

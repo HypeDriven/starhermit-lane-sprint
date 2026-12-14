@@ -75,6 +75,8 @@ let reducedMotion = false;
 let highContrast = false;
 let attract = false;
 let themeId = "coastal";
+let sight = Infinity;
+let carColor = 0xffcc33;
 
 // -- lights (the page's three.js intensities) and environment ---------------------------------------
 const ambient = new HemisphereLight(0xffffff, 0x334455, 1.1);
@@ -203,18 +205,18 @@ const u = skyMat.uniforms as Record<string, { value: unknown }>;
 const uColor = (k: string): Color => u[k]!.value as Color;
 
 // -- the world (rebuilt when the look's assets change) ---------------------------------------------
-interface CarView { group: Group; body: Mesh; cabin: Mesh; detail: Group; blob: Mesh; paint: Material }
+interface CarView { group: Group; body: Mesh; cabin: Mesh; detail: Group; blob: Mesh; paint: MeshStandardMaterial | MeshLambertMaterial; trailer?: Mesh; beacon?: Mesh }
 interface Scenery { trunks: InstancedMesh; crowns: InstancedMesh; poles: InstancedMesh; arms: InstancedMesh; heads: InstancedMesh; posts: InstancedMesh; rails: Mesh[] }
 interface World {
   root: Group; sky: Mesh; road: Mesh; roadMat: MeshStandardMaterial | MeshLambertMaterial; shoulders: Mesh[]; groundMat: MeshStandardMaterial | MeshLambertMaterial;
   edges: Mesh[]; kerbs: Mesh[]; dashes: Mesh[]; scenery: Scenery | null; trunkMat: Material; crownMat: Material; lampMat: MeshStandardMaterial | MeshLambertMaterial;
-  player: CarView; glow: Mesh; glowMat: MeshBasicMaterial; traffic: CarView[]; pads: Group[]; padBaseMat: MeshStandardMaterial;
+  player: CarView; ghost: Group; glow: Mesh; glowMat: MeshBasicMaterial; traffic: CarView[]; pads: Group[]; padBaseMat: MeshStandardMaterial;
   finishLine: Mesh; finishGate: Group; speedLines: LineSegments; exhaust: Points; exhaustAge: Float32Array; exhaustCount: number;
   carParts: CarParts; sceneryAnchor: number;
 }
 interface CarParts {
   bodyGeo: BufferGeometry; cabinGeo: BufferGeometry; cabinMat: Material; wheelGeo: BufferGeometry; wheelMat: Material; hubGeo: BufferGeometry; hubMat: Material;
-  headGeo: BufferGeometry; headMat: Material; tailGeo: BufferGeometry; tailMat: Material; bumperGeo: BufferGeometry; bumperMat: Material;
+  headGeo: BufferGeometry; headMat: Material; tailGeo: BufferGeometry; tailMat: Material; bumperGeo: BufferGeometry; bumperMat: Material; trailerGeo: BufferGeometry;
   spoilerGeo: BufferGeometry; blobGeo: BufferGeometry; blobMat: Material;
 }
 let world: World | null = null;
@@ -230,7 +232,7 @@ function mat(p: MatParams): MeshStandardMaterial | MeshLambertMaterial {
   return new MeshStandardMaterial(p);
 }
 /** Car paint per budget: Lambert (Low), standard (Balanced), clear-coated physical (High/Ultra) — render.js bodyMaterial + applyBodyQuality. */
-function paint(color: number): Material {
+function paint(color: number): MeshStandardMaterial | MeshLambertMaterial {
   const kind = look?.budget.material ?? "physical";
   if (kind === "lambert") return new MeshLambertMaterial({ color });
   const glossy = !!look?.reflections;
@@ -255,6 +257,7 @@ function carParts(detailed: boolean): CarParts {
     bumperGeo: new BoxGeometry(1.52, 0.16, 0.14),
     bumperMat: mat({ color: 0x1b1f27, roughness: 0.6, metalness: 0.2 }),
     spoilerGeo: new BoxGeometry(1.4, 0.06, 0.34),
+    trailerGeo: new BoxGeometry(1.7, 1.8, 1),
     blobGeo: new PlaneGeometry(2.3, 5.0),
     blobMat: new MeshBasicMaterial({ map: textures.blob, transparent: true, depthWrite: false }),
   };
@@ -416,8 +419,17 @@ function buildWorld(): World {
   const scenery = buildScenery(root, trunkMat, crownMat, metalMat, lampMat);
 
   const parts = carParts(detailed);
-  const player = makeCar(parts, 0xffcc33, true, detailed);
+  const player = makeCar(parts, carColor, true, detailed);
   root.add(player.group);
+  const ghost = new Group();
+  const ghostMat = new MeshBasicMaterial({ color: 0x66f5ff, transparent: true, opacity: 0.4, depthWrite: false });
+  const ghostBody = new Mesh(parts.bodyGeo, ghostMat);
+  const ghostCabin = new Mesh(parts.cabinGeo, ghostMat);
+  ghostBody.position.y = 0.63;
+  ghostCabin.position.set(0, 1.1, -0.2);
+  ghost.add(ghostBody, ghostCabin);
+  ghost.visible = false;
+  root.add(ghost);
   const glowMat = new MeshBasicMaterial({ color: 0x2fd6c8, transparent: true, opacity: 0, depthWrite: false });
   const glow = new Mesh(new PlaneGeometry(2.4, 5.2), glowMat);
   glow.rotation.x = -PI / 2;
@@ -479,7 +491,7 @@ function buildWorld(): World {
   const padBaseMat = new MeshStandardMaterial({ color: 0x2fd6c8, emissive: 0x1a8f86, emissiveIntensity: 0.8, roughness: 0.3 });
   scene.add(root);
   return {
-    root, sky, road, roadMat, shoulders, groundMat, edges, kerbs, dashes, scenery, trunkMat, crownMat, lampMat, player, glow, glowMat,
+    root, sky, road, roadMat, shoulders, groundMat, edges, kerbs, dashes, scenery, trunkMat, crownMat, lampMat, player, ghost, glow, glowMat,
     traffic: [], pads: [], padBaseMat, finishLine, finishGate, speedLines, exhaust, exhaustAge, exhaustCount, carParts: parts, sceneryAnchor: NaN,
   };
 }
@@ -527,6 +539,8 @@ function applyTheme(): void {
   w.roadMat.color.setHex(hc ? 0x14161c : theme.road);
   w.groundMat.color.setHex(hc ? 0x1e2a24 : fx.ground);
   fog.color.setHex(fogC);
+  fog.near = Number.isFinite(sight) ? sight * 0.4 : 90;
+  fog.far = Number.isFinite(sight) ? sight : 260;
   scene.background = new Color(sky);
   keyLight.color.setHex(fx.key);
   keyLight.intensity = fx.keyI;
@@ -596,7 +610,15 @@ export function setHighContrast(on: boolean): void {
 }
 /** Title attract scene: gentle camera drift and idle bob (off with reduced motion). */
 export function setAttract(on: boolean): void { attract = on; }
-export function setTheme(id: string): void { themeId = Content.getTheme(id).id; applyTheme(); }
+export function setTheme(id: string, visibility = Infinity): void {
+  themeId = Content.getTheme(id).id;
+  sight = visibility;
+  applyTheme();
+}
+export function setCarColor(color: number): void {
+  carColor = color;
+  world?.player.paint.color.setHex(color);
+}
 export function setActive(on: boolean): void { renderer.camera = on ? camera : null; }
 export function markCrash(): void { if (!reducedMotion) shake = 1; }
 
@@ -698,7 +720,7 @@ function updateExhaust(w: World, state: State, px: number, pos: number, dt: numb
 }
 
 /** render.js render(): one frame of the state, `alpha` of a step past it (interpolation). */
-export function update(state: State | null, alpha: number, dtIn: number, width: number, height: number, _dpr = 1): void {
+export function update(state: State | null, ghost: State | undefined, alpha: number, dtIn: number, width: number, height: number): void {
   const w = world;
   if (!w || !look || !state) return;
   if (width > 0 && height > 0) camera.aspect = width / height;
@@ -718,6 +740,12 @@ export function update(state: State | null, alpha: number, dtIn: number, width: 
   pm.rotation.y = reducedMotion ? 0 : (target - laneVisual) * -0.25;
   pm.rotation.z = reducedMotion ? 0 : (target - laneVisual) * 0.12;
   if (state.crashed) pm.rotation.z = 0.5;
+  w.ghost.visible = !!ghost && !ghost.crashed && (ghost.position < pos + sight) && (ghost.position > pos - VIEW_BEHIND);
+  if (ghost && w.ghost.visible) {
+    const x = laneX(ghost.lane);
+    w.ghost.position.x += (x - w.ghost.position.x) * Math.min(1, dt * (reducedMotion ? 40 : 12));
+    w.ghost.position.z = ghost.position + (ghost.finished ? 0 : ghost.speed * alpha * Rules.DT);
+  }
   crashTilt = state.crashed;
   w.glow.position.set(px, 0.03, pos - 0.6);
   w.glowMat.opacity = state.boostActive ? 0.55 : 0;
@@ -744,15 +772,46 @@ export function update(state: State | null, alpha: number, dtIn: number, width: 
   // Traffic: only cars inside the view window get a (pooled) view.
   let slot = 0;
   for (const car of state.traffic) {
-    if (car.z < pos - VIEW_BEHIND || car.z > pos + VIEW_AHEAD) continue;
+    const extent = CAR_LENGTH * car.scale / 2;
+    if (car.z + extent < pos - VIEW_BEHIND || car.z - extent > pos + Math.min(VIEW_AHEAD, sight)) continue;
     let v = w.traffic[slot];
     if (!v) { v = makeCar(w.carParts, 0xdd5533, false, look.detailed); w.traffic.push(v); w.root.add(v.group); }
     slot++;
     v.group.visible = true;
-    v.group.position.set(laneX(car.lane), 0, car.z);
+    const truck = car.kind === "truck";
+    const pursuit = car.kind === "pursuit";
+    const oncoming = car.kind === "oncoming";
+    const cabOffset = truck ? extent - CAR_LENGTH / 2 : 0;
+    v.group.position.set(laneX(car.lane), 0, car.z + cabOffset);
+    v.group.rotation.y = oncoming ? PI : 0;
+    if (truck && !v.trailer) {
+      const trailer = new Mesh(w.carParts.trailerGeo, w.carParts.bumperMat);
+      trailer.castShadow = true;
+      v.group.add(trailer);
+      v.trailer = trailer;
+    }
+    if (v.trailer) {
+      v.trailer.visible = truck;
+      if (truck) {
+        v.trailer.position.set(0, 1.12, -extent);
+        v.trailer.scale.z = 2 * extent - CAR_LENGTH;
+      }
+    }
+    if (pursuit && !v.beacon) {
+      v.beacon = new Mesh(w.carParts.bumperGeo, w.carParts.headMat);
+      v.beacon.position.y = 1.45;
+      v.beacon.scale.set(0.65, 1.2, 1.6);
+      v.group.add(v.beacon);
+    }
+    if (v.beacon) v.beacon.visible = pursuit;
     v.blob.visible = blobs;
-    hsl.setHSL(highContrast ? 0.02 : 0.02 + car.hue * 0.12, highContrast ? 1 : 0.7, highContrast ? 0.65 : 0.45);
-    (v.paint as MeshStandardMaterial).color.copy(hsl);
+    if (pursuit) v.paint.color.setHex(0xea165a);
+    else if (oncoming) v.paint.color.setHex(0x36bcff);
+    else if (truck) v.paint.color.setHex(0xede9dc);
+    else {
+      hsl.setHSL(highContrast ? 0.02 : 0.02 + car.hue * 0.12, highContrast ? 1 : 0.7, highContrast ? 0.65 : 0.45);
+      v.paint.color.copy(hsl);
+    }
   }
   for (let i = slot; i < w.traffic.length; i++) w.traffic[i]!.group.visible = false;
 

@@ -10,25 +10,34 @@ import * as ContentJs from "../src/content.js";
 import * as SessionJs from "../src/session.js";
 import * as ProgressJs from "../src/progress.js";
 
-export interface Car { row: number; lane: number; z: number; speed: number; passed: boolean; hue: number }
+export interface Car { row: number; lane: number; z: number; speed: number; passed: boolean; hue: number; scale: number; kind: "car" | "truck" | "oncoming" | "pursuit" }
+export interface Goal { id: string; metric: "finished" | "closePasses" | "boostCount"; target: number; stage: number }
+export interface GarageCar { id: string; unlockStage: number; boostDuration: number; color: number }
+type Command = { tick: number; actionId: string };
 export interface Pad { lane: number; z: number; taken: boolean }
 export interface State {
   schemaVersion: number; seed: number; stageIndex: number; tick: number; elapsed: number; lane: number; position: number; speed: number;
   boostActive: boolean; boostTimer: number; boostReadyAt: number; crashed: boolean; finished: boolean; stageLength: number; parTime: number;
   checkpointCount: number; checkpointIndex: number; cleanPasses: number; padsCollected: number; invalidActions: number; laneChanges: number;
+  closePasses: number; oncomingPasses: number; boostCount: number;
   traffic: Car[]; pads: Pad[]; events: string[];
 }
 export interface Stage {
   id: string; index: number; seed: number; length: number; rowSpacing: number; doubleBlockChance: number; padChance: number;
   trafficSpeedMin: number; trafficSpeedMax: number; checkpoints: number; parTime: number; theme: string; contentVersion: number; dayKey?: string;
+  weekKey?: string; visibility?: number; boostDuration?: number; goals?: Goal[];
 }
 export interface Theme { id: string; sky: number; road: number; fog: number; accent: number }
-export interface Breakdown { distance: number; passes: number; pads: number; timeBonus: number; finishBonus: number; total: number }
+export interface Breakdown { distance: number; passes: number; pads: number; timeBonus: number; finishBonus: number; closePasses: number; oncoming: number; total: number }
 export interface Session {
   stage: Stage; state: State; accumulator: number; commandCount: number;
-  replay: { commands: { tick: number; actionId: string }[]; hashes: number[] };
+  replay: { commands: Command[]; hashes: number[] };
 }
-export interface Progress { highestStage: number; bestScores: Record<string, number>; dailyBest: Record<string, number> }
+export interface Trial { seed: number; ticks: number; commands: Command[] }
+export interface Progress {
+  highestStage: number; bestScores: Record<string, number>; dailyBest: Record<string, number>;
+  cleared: Record<string, number>; trials: Record<string, Trial>; car?: string;
+}
 
 interface RulesApi {
   LANE_COUNT: number; DT: number; LANE_WIDTH: number; CAR_LENGTH: number;
@@ -40,8 +49,12 @@ interface RulesApi {
 }
 interface ContentApi {
   STAGE_COUNT: number;
+  CARS: GarageCar[];
+  GOALS: Goal[];
+  goalProgress(goal: Goal, state: State): number;
   getStage(i: number): Stage;
   getDailyStage(utcMs: number): Stage;
+  getWeeklyStage(utcMs: number): Stage;
   getTheme(id: string): Theme;
 }
 interface SessionApi {
@@ -57,6 +70,7 @@ interface ProgressApi {
   merge(a: unknown, b: unknown): Progress;
   readForeign(text: string | null): Progress | null;
   recordScore(doc: Progress, key: string, score: number, isDaily: boolean): boolean;
+  recordTrial(doc: Progress, stage: Stage, state: State, commands: Command[]): boolean;
   bestScore(doc: Progress, key: string, isDaily: boolean): number;
   unlockStage(doc: Progress, index: number): number;
   nextStage(doc: Progress): number;

@@ -1,0 +1,28 @@
+# Select the clean-finish mission, drive its night course, then check the completion on the mission list.
+until 300 Lane Sprint
+frames 30
+click =Drive events
+until 60 Finish without crashing
+click =Finish without crashing
+until 60 Boost ready
+expect Stage 3
+key Space 1
+frames 491
+key Space 1
+frames 111
+key KeyD 1
+frames 510
+key ArrowLeft 1
+frames 0
+key Space 1
+frames 168
+key KeyD 1
+until 600 Stage complete
+frames 20
+expect ✓ Finish without crashing
+save night-mission
+click =Quit to title
+until 60 Lane Sprint
+click =Drive events
+until 60 Finish without crashing ✓
+frames 10

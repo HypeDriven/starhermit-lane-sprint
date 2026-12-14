@@ -4,14 +4,12 @@ import { withLanguageRender as __l10nRender } from "./l10n/menu.ts";
 // engine.entry), played natively by the StarHermit client and in browsers by
 // the engine's web runtime. The rules (src/rules.js), content
 // (src/content.js), session with its command log and replay check
-// (src/session.js) and progress document (src/progress.js) are the browser
-// build's, unchanged in what they decide; this module is what src/index.js
-// did around them — the phase machine (title with the attract scene → play ⇄
+// (src/session.js) and progress document (src/progress.js) drive the game.
+// This module coordinates the phase machine (title with the attract scene → play ⇄
 // paused → results), input (the lane and boost actions from keys and pads,
 // taps on the left or right half of the road, the Left / Boost / Right tray),
 // the event presentation (a sound per rules event, the crash shake, lane
-// announcements), results with the local bests, unlocking the next stage and
-// posting the run to the high-score board, and the lifecycle (a hidden window
+// announcements), results, progression and leaderboards, and the lifecycle (a hidden window
 // pauses the run, as visibilitychange did). Screens and HUD are drawn by
 // screens.ts (starhermit:ui), the road by render.ts (starhermit:scene).
 //
@@ -25,7 +23,7 @@ import { clipboard, frame, levelSettings, onFixedUpdate, onPreferencesChange, on
 import { bindings, isDown, onAction, onPointerButton, onTouch, primaryPointer } from "starhermit:input";
 import * as ui from "starhermit:ui";
 import { onSessionEnded, requestSignIn } from "starhermit:platform";
-import { Content, Prog, Rules, Sess, type Breakdown, type Session, type Stage } from "./game.ts";
+import { Content, Prog, Rules, Sess, type Breakdown, type GarageCar, type Goal, type Session, type Stage, type Trial } from "./game.ts";
 import * as audio from "./audio.ts";
 import { t } from "./i18n.ts";
 import * as platform from "./platform.ts";
@@ -34,9 +32,11 @@ import * as render from "./render.ts";
 import { drawScreens } from "./screens.ts";
 import { applyContrast, initStyles } from "./style.ts";
 
-export type Screen = "title" | "help" | "settings" | "game";
+export type Screen = "title" | "help" | "settings" | "events" | "garage" | "game";
+type Mode = "journey" | "daily" | "practice" | "mission" | "trial" | "weekly";
 export interface Results {
   finished: boolean; breakdown: Breakdown; elapsed: number; best: number; newBest: boolean; hasNextStage: boolean;
+  goals: Goal[]; newStamp: boolean;
 }
 
 export const app = {
@@ -51,7 +51,10 @@ export const app = {
   /** The live run (or the title's attract stage, never advanced). */
   session: null as Session | null,
   stage: null as Stage | null,
-  isDaily: false,
+  mode: "journey" as Mode,
+  car: Content.CARS[0]!,
+  ghost: null as { session: Session; run: Trial; next: number } | null,
+  weekly: null as Awaited<ReturnType<typeof platform.weeklyLeaders>> | "loading" | null,
   results: null as Results | null,
   lb: null as { posted: boolean; rank: number | null } | "posting" | null,
 };
@@ -87,7 +90,25 @@ export function keysFor(action: string, sep = " / "): string {
   return [...new Set(list)].join(sep);
 }
 export function stageLabel(stage: Stage): string {
+  if (stage.weekKey) return t("weekly");
   return stage.dayKey ? t("dailyStage", { d: stage.dayKey }) : t("stage", { n: stage.index });
+}
+export function goalText(goal: Goal): string {
+  if (goal.metric === "closePasses") return t("goalClose", { n: goal.target });
+  if (goal.metric === "boostCount") return t("goalBoost", { n: goal.target });
+  return t("goalClean");
+}
+export const goalCount = Content.goalProgress;
+export function selectedCar(): GarageCar {
+  const doc = progress();
+  return Content.CARS.find((car) => car.id === doc.car && car.unlockStage <= doc.highestStage) ?? Content.CARS[0]!;
+}
+export function selectCar(car: GarageCar): void {
+  if (car.unlockStage > progress().highestStage) return;
+  click();
+  progress().car = car.id;
+  platform.saveNow();
+  render.setCarColor(car.color);
 }
 
 // ------------------------------------------------------------------ navigation
@@ -102,21 +123,28 @@ export function goTitle(): void {
   app.overlay = null;
   app.results = null;
   app.lb = null;
+  app.under = "title";
   const stage = Content.getStage(Prog.nextStage(progress()));
   app.stage = stage;
-  app.isDaily = false;
+  app.mode = "journey";
+  app.ghost = null;
   app.session = Sess.startSession(stage);
-  render.setTheme(stage.theme);
+  render.setTheme(stage.theme, stage.visibility);
+  render.setCarColor(selectedCar().color);
   render.setAttract(true);
   show("title", "btn-play");
   announce(t("title"));
 }
 /** How to play / Settings over the title, or over the paused run or its results. */
-export function openPage(screen: "help" | "settings"): void {
+export function openPage(screen: "help" | "settings" | "events" | "garage"): void {
   click();
   if (app.screen === "game" && app.overlay === null) pauseRun();
-  if (app.screen !== "help" && app.screen !== "settings") app.under = app.screen;
+  if (app.screen === "title" || app.screen === "game") app.under = app.screen;
   show(screen, "btn-back");
+  if (screen === "events") {
+    app.weekly = "loading";
+    void platform.weeklyLeaders().then((leaders) => { app.weekly = leaders; });
+  }
 }
 export function back(): void {
   click();
@@ -125,27 +153,41 @@ export function back(): void {
 }
 
 // ------------------------------------------------------------------ the run
-export function startStage(stage: Stage, daily: boolean): void {
+export function startStage(stage: Stage, mode: Mode): void {
   app.stage = stage;
-  app.isDaily = daily;
-  app.session = Sess.startSession(stage);
+  app.mode = mode;
+  app.car = mode === "weekly" || mode === "trial" ? Content.CARS[0]! : selectedCar();
+  const setup = { ...stage, boostDuration: app.car.boostDuration };
+  app.session = Sess.startSession(setup);
+  const past = mode === "trial" ? progress().trials[stage.id] : undefined;
+  app.ghost = past?.seed === stage.seed ? { session: Sess.startSession(setup), run: past, next: 0 } : null;
   app.overlay = null;
   app.results = null;
   app.lb = null;
-  render.setTheme(stage.theme);
+  render.setTheme(stage.theme, stage.visibility);
+  render.setCarColor(app.car.color);
   render.setAttract(false);
   audio.setSuspended(false);
   show("game", null);
   announce(`${stageLabel(stage)} — ${t("go")}`);
 }
-export function playNext(): void { click(); startStage(Content.getStage(Prog.nextStage(progress())), false); }
-export function playDaily(): void { click(); startStage(Content.getDailyStage(platform.nowMs()), true); }
-export function playPractice(): void { click(); startStage(Content.getStage(1), false); }
-export function restart(): void { click(); if (app.stage) startStage(app.stage, app.isDaily); }
+export function playNext(): void { click(); startStage(Content.getStage(Prog.nextStage(progress())), "journey"); }
+export function playDaily(): void { click(); startStage(Content.getDailyStage(platform.nowMs()), "daily"); }
+export function playPractice(): void { click(); startStage(Content.getStage(1), "practice"); }
+export function playMission(goal: Goal): void { click(); startStage({ ...Content.getStage(goal.stage), goals: [goal] }, "mission"); }
+export function playTrial(index: number): void { click(); startStage(Content.getStage(index), "trial"); }
+export function playWeekly(): void { click(); startStage(Content.getWeeklyStage(platform.nowMs()), "weekly"); }
+export function restart(): void {
+  click();
+  if (app.mode === "weekly") startStage(Content.getWeeklyStage(platform.nowMs()), "weekly");
+  else if (app.stage) startStage(app.stage, app.mode);
+}
 export function nextStage(): void {
   click();
   const s = app.stage;
-  if (s && !app.isDaily && s.index < Content.STAGE_COUNT) startStage(Content.getStage(s.index + 1), false);
+  if (s && (app.mode === "journey" || app.mode === "practice") && s.index < Content.STAGE_COUNT) {
+    startStage(Content.getStage(s.index + 1), "journey");
+  }
 }
 export function quit(): void { click(); goTitle(); }
 
@@ -180,6 +222,8 @@ function handleEvents(): void {
   for (const name of Sess.drainEvents(app.session!)) {
     audio.event(name);
     if (name === "crash") render.markCrash();
+    if (name === "close-pass") announce(t("closePassScored"));
+    if (name === "oncoming-pass") announce(t("oncomingScored"));
   }
 }
 
@@ -190,21 +234,35 @@ function endStage(): void {
   const breakdown = Rules.scoreBreakdown(state);
   const key = stage.dayKey || stage.id;
   const doc = progress();
-  const newBest = Prog.recordScore(doc, key, breakdown.total, app.isDaily);
-  if (state.finished && !app.isDaily) Prog.unlockStage(doc, Math.min(Content.STAGE_COUNT, stage.index + 1));
+  const daily = app.mode === "daily";
+  const timed = app.mode === "trial" || app.mode === "weekly";
+  const scoreKey = app.mode === "mission" ? `mission-${stage.goals![0]!.id}` : key;
+  const newBest = timed
+    ? Prog.recordTrial(doc, stage, state, s.replay.commands)
+    : Prog.recordScore(doc, scoreKey, breakdown.total, daily);
+  const goals = state.finished ? (stage.goals ?? []).filter((goal) => goalCount(goal, state) === goal.target) : [];
+  for (const goal of goals) doc.cleared[`${stage.dayKey ?? "mission"}-${goal.id}`] = 1;
+  const stampKey = `stamp-${app.car.id}`;
+  const newStamp = state.finished && !doc.cleared[stampKey];
+  if (newStamp) doc.cleared[stampKey] = 1;
+  if (state.finished && (app.mode === "journey" || app.mode === "practice")) Prog.unlockStage(doc, Math.min(Content.STAGE_COUNT, stage.index + 1));
   platform.saveNow();
   app.results = {
-    finished: state.finished, breakdown, elapsed: state.elapsed, best: Prog.bestScore(doc, key, app.isDaily), newBest,
-    hasNextStage: !app.isDaily && stage.index < Content.STAGE_COUNT,
+    finished: state.finished, breakdown, elapsed: state.elapsed,
+    best: timed ? (doc.trials[stage.id]?.ticks ?? 0) * Rules.DT : Prog.bestScore(doc, scoreKey, daily), newBest,
+    hasNextStage: (app.mode === "journey" || app.mode === "practice") && stage.index < Content.STAGE_COUNT, goals, newStamp,
   };
   app.overlay = "results";
   app.openedFrame = frame().frame;
   app.focusNext = "btn-results-first";
   ui.setFocus(null);
   announce(state.finished ? t("announceFinish", { s: state.elapsed.toFixed(1) }) : t("announceCrash", { m: Math.round(state.position) }));
-  if (platform.signedIn()) {
+  if (platform.signedIn() && state.finished && app.mode !== "trial") {
     app.lb = "posting";
-    void platform.postLeaderboard(breakdown.total).then((r) => { if (app.session === s) app.lb = r; });
+    const post = app.mode === "weekly" ? platform.postWeekly(s) : platform.postLeaderboard(breakdown.total);
+    void post.then((r) => { if (app.session === s) app.lb = r; }, () => {
+      if (app.session === s) app.lb = { posted: false, rank: null };
+    });
   }
 }
 export function leaderboardLine(): string | null {
@@ -248,7 +306,7 @@ function pointerInput(): void {
 onAction((e) => {
   if (!e.pressed) return;
   const fresh = frame().frame !== app.openedFrame;
-  if (app.screen === "help" || app.screen === "settings") {
+  if (app.screen !== "title" && app.screen !== "game") {
     if (e.action === "pause" && fresh && !ui.capturingKeys()) back();
     return;
   }
@@ -309,6 +367,16 @@ onFixedUpdate(() => {
   const s = app.session;
   if (hidden || !s || !playing()) return;
   Sess.advance(s, Rules.DT);
+  const ghost = app.ghost;
+  if (ghost && !Rules.isTerminal(ghost.session.state)) {
+    const tick = ghost.session.state.tick;
+    while (ghost.run.commands[ghost.next]?.tick === tick) {
+      const next = ghost.run.commands[ghost.next++]!;
+      Sess.sendCommand(ghost.session, next.actionId);
+    }
+    Sess.advance(ghost.session, Rules.DT);
+    Sess.drainEvents(ghost.session);
+  }
   handleEvents();
   if (Rules.isTerminal(s.state)) endStage();
 });
@@ -341,7 +409,7 @@ onRender(__l10nRender((alpha) => {
   pointerInput();
   const f = frame();
   const s = app.session;
-  render.update(s ? s.state : null, playing() ? Math.min(1, Math.max(0, alpha)) : 0, frameDt, f.width, f.height, f.scale);
+  render.update(s ? s.state : null, app.ghost?.session.state, playing() ? Math.min(1, Math.max(0, alpha)) : 0, frameDt, f.width, f.height);
 }));
 
 // localization-runtime:menu

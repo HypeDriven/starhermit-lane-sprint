@@ -2,7 +2,7 @@
 // The simulation runs at a fixed step so replays and daily seeds resolve identically.
 'use strict';
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 
 export const LANE_COUNT = 3;
 export const DT = 1 / 60;              // fixed simulation step (seconds)
@@ -36,10 +36,22 @@ export function hashSeed(str) {
 	return h >>> 0;
 }
 
+// UTC Monday and fixed vehicle settings are shared with the ranked authority.
+export function weeklyRun(now) {
+	const msPerDay = 86400000;
+	const monday = Math.floor((Math.floor(now / msPerDay) + 3) / 7) * 7 - 3;
+	return {
+		startMs: monday * msPerDay,
+		seed: hashSeed(`lane-sprint/weekly-route-1/${monday}`),
+		index: 0, length: 1320, rowSpacing: 66, doubleBlockChance: 0, padChance: 0.4,
+		trafficSpeedMin: 14, trafficSpeedMax: 23, checkpoints: 4, parTime: 44,
+		oncoming: true,
+	};
+}
+
 /**
- * Build the deterministic layout for a stage. Every row leaves at least one
- * lane open, and row speeds never decrease with distance, so the gap between
- * consecutive rows can only grow: two rows can never merge into a wall.
+ * Build deterministic rows. Trucks reserve clearance through neighboring
+ * rows, and an oncoming car keeps both other lanes open in its own row.
  */
 export function buildLayout(stage) {
 	const rng = createRng(stage.seed);
@@ -53,7 +65,7 @@ export function buildLayout(stage) {
 	for (let z = firstRow; z < stage.length + 60; z += spacing, row++) {
 		rowSpeed = Math.min(stage.trafficSpeedMax,
 			rowSpeed + rng() * (stage.trafficSpeedMax - stage.trafficSpeedMin) * 0.35);
-		const blocked = rng() < stage.doubleBlockChance ? 2 : 1;
+		const double = rng() < stage.doubleBlockChance;
 		const lanes = [0, 1, 2];
 		// Fisher–Yates with the seeded stream keeps row contents reproducible.
 		for (let i = lanes.length - 1; i > 0; i--) {
@@ -61,13 +73,31 @@ export function buildLayout(stage) {
 			const t = lanes[i]; lanes[i] = lanes[j]; lanes[j] = t;
 		}
 		const jitter = (rng() - 0.5) * 2 * maxJitter;
+		const oncoming = stage.oncoming && row % 7 === 3 && (!stage.trucks || Math.abs(row % 8 - 4) > 1);
+		const truck = stage.trucks && row % 8 === 4;
+		const blocked = double && !oncoming && (!stage.trucks || Math.abs(row % 8 - 4) > 1) ? 2 : 1;
+		// Long trucks stay out of the centre lane on two-way courses. The
+		// driver can cross the centre to escape from either shoulder.
+		if (stage.oncoming && stage.trucks) {
+			const middle = lanes.indexOf(1);
+			if ((oncoming && middle !== 0) || (truck && middle === 0)) {
+				const other = oncoming ? middle : 1;
+				[lanes[0], lanes[other]] = [lanes[other], lanes[0]];
+			} else if (blocked === 2 && middle === 2) {
+				[lanes[1], lanes[2]] = [lanes[2], lanes[1]];
+			}
+		}
 		for (let i = 0; i < blocked; i++) {
+			const scale = truck && i === 0 ? spacing * 2 / CAR_LENGTH : 1;
 			traffic.push({
 				row,
 				lane: lanes[i],
 				z: z + jitter + i * 3.5,
-				speed: rowSpeed,
+				speed: oncoming && i === 0 ? -16 : rowSpeed,
+				kind: truck && i === 0 ? 'truck' : oncoming && i === 0 ? 'oncoming' : 'car',
+				scale,
 				passed: false,
+				close: false,
 				hue: rng(),
 			});
 		}
@@ -75,6 +105,18 @@ export function buildLayout(stage) {
 			pads.push({ lane: lanes[lanes.length - 1], z: z + jitter + spacing * 0.5, taken: false });
 		}
 	}
+	if (stage.trucks) {
+		for (const truck of traffic.filter(car => car.kind === 'truck')) {
+			// The truck and the following row use the same lane for the whole overlap.
+			for (let i = traffic.length - 1; i >= 0; i--) {
+				const car = traffic[i];
+				if (car.lane === truck.lane && Math.abs(car.row - truck.row) <= 1 && car !== truck) traffic.splice(i, 1);
+			}
+		}
+	}
+	if (stage.pursuit) traffic.push({
+		row: -1, lane: 1, z: -82, speed: 39, kind: 'pursuit', scale: 1, close: false, passed: true, hue: 0,
+	});
 	return { traffic, pads };
 }
 
@@ -92,6 +134,7 @@ export function createInitialState(stage) {
 		boostActive: false,
 		boostTimer: 0,
 		boostReadyAt: 0,     // simulated seconds at which a manual boost is legal
+		boostDuration: stage.boostDuration ?? BOOST_DURATION,
 		crashed: false,
 		finished: false,
 		stageLength: stage.length,
@@ -99,6 +142,9 @@ export function createInitialState(stage) {
 		checkpointCount: stage.checkpoints,
 		checkpointIndex: 0,
 		cleanPasses: 0,
+		closePasses: 0,
+		oncomingPasses: 0,
+		boostCount: 0,
 		padsCollected: 0,
 		invalidActions: 0,
 		laneChanges: 0,
@@ -119,6 +165,25 @@ export function isLegalAction(state, actionId) {
 	}
 }
 
+/** Distance at cruising speed to the next possible collision in a lane. */
+export function laneClearance(state, lane) {
+	let nearest = Infinity;
+	for (const car of state.traffic) {
+		if (car.lane !== lane) continue;
+		const extent = CAR_LENGTH * (0.36 + car.scale / 2);
+		const gap = car.z - state.position;
+		const closingSpeed = state.speed - car.speed;
+		if (gap < -extent) {
+			if (car.kind === 'pursuit' && gap > -18 && closingSpeed < 0) {
+				nearest = Math.min(nearest, (-gap - extent) * CRUISE_SPEED / Math.max(4, -closingSpeed));
+			}
+		} else {
+			nearest = Math.min(nearest, (gap - extent) * CRUISE_SPEED / Math.max(15, closingSpeed));
+		}
+	}
+	return nearest;
+}
+
 /** Apply a player command. Returns true when the command was accepted. */
 export function applyAction(state, actionId) {
 	if (!isLegalAction(state, actionId)) {
@@ -130,8 +195,9 @@ export function applyAction(state, actionId) {
 		case 'lane_right': state.lane += 1; state.laneChanges += 1; state.events.push('lane'); break;
 		case 'boost':
 			state.boostActive = true;
-			state.boostTimer = BOOST_DURATION;
-			state.boostReadyAt = state.elapsed + BOOST_DURATION + BOOST_COOLDOWN;
+			state.boostTimer = state.boostDuration;
+			state.boostReadyAt = state.elapsed + state.boostDuration + BOOST_COOLDOWN;
+			state.boostCount += 1;
 			state.events.push('boost');
 			break;
 	}
@@ -161,16 +227,28 @@ export function step(state) {
 	const traffic = state.traffic;
 	for (let i = 0; i < traffic.length; i++) {
 		const car = traffic[i];
+		if (car.kind === 'pursuit') {
+			if (car.z < state.position - 120) continue;
+			// Commit to the lane while closing so the driver can dodge before contact.
+			if (car.z < state.position - 24 && state.tick % 102 === 0) car.lane += Math.sign(state.lane - car.lane);
+			// Missing the player costs speed and opens a gap for another attempt.
+			if (car.z > state.position + CAR_LENGTH && car.lane !== state.lane) car.z = state.position - 58;
+		}
 		car.z += car.speed * DT;
-		if (car.z < state.position - 60) continue; // already far behind
-		if (car.lane === state.lane && Math.abs(car.z - state.position) < CAR_LENGTH * 0.86) {
+		const gap = car.z - state.position;
+		const half = CAR_HALF * car.scale;
+		const overlap = Math.abs(gap) < half + CAR_LENGTH * 0.36;
+		if (car.lane === state.lane && overlap) {
 			state.crashed = true;
 			state.events.push('crash');
 			return state;
 		}
-		if (!car.passed && state.position > car.z + CAR_HALF) {
+		if (!car.passed && overlap && Math.abs(car.lane - state.lane) === 1 && state.boostActive) car.close = true;
+		if (!car.passed && gap < -half) {
 			car.passed = true;
 			state.cleanPasses += 1;
+			if (car.close) { state.closePasses += 1; state.events.push('close-pass'); }
+			if (car.kind === 'oncoming') { state.oncomingPasses += 1; state.events.push('oncoming-pass'); }
 		}
 	}
 
@@ -182,7 +260,7 @@ export function step(state) {
 			pad.taken = true;
 			state.padsCollected += 1;
 			state.boostActive = true;
-			state.boostTimer = Math.max(state.boostTimer, BOOST_DURATION);
+			state.boostTimer = Math.max(state.boostTimer, state.boostDuration);
 			state.events.push('pad');
 		}
 	}
@@ -206,12 +284,14 @@ export function scoreBreakdown(state) {
 	const distance = Math.round(Math.min(state.position, state.stageLength));
 	const passes = state.cleanPasses * 25;
 	const pads = state.padsCollected * 40;
+	const closePasses = state.closePasses * 55;
+	const oncoming = state.oncomingPasses * 35;
 	const timeBonus = state.finished
 		? Math.max(0, Math.round((state.parTime - state.elapsed) * 60))
 		: 0;
 	const finishBonus = state.finished ? 500 : 0;
-	const total = distance + passes + pads + timeBonus + finishBonus;
-	return { distance, passes, pads, timeBonus, finishBonus, total };
+	const total = distance + passes + pads + timeBonus + finishBonus + closePasses + oncoming;
+	return { distance, passes, pads, timeBonus, finishBonus, closePasses, oncoming, total };
 }
 
 export function progressPct(state) {
@@ -226,6 +306,7 @@ export function stateHash(state) {
 	add(state.seed); add(state.tick); add(state.lane);
 	add(Math.round(state.position * 100)); add(Math.round(state.speed * 100));
 	add(state.cleanPasses); add(state.padsCollected);
+	add(state.closePasses); add(state.oncomingPasses); add(state.boostCount);
 	add((state.boostActive ? 1 : 0) | (state.crashed ? 2 : 0) | (state.finished ? 4 : 0));
 	return h >>> 0;
 }
