@@ -12,7 +12,7 @@
     "metadataSource": "starhermit.txt",
     "createdAt": "2026-09-01T07:01:02.290422+00:00",
     "coverArtSource": "manifest",
-    "coverArtUpdatedAt": "2026-12-16T17:47:01.67609+00:00",
+    "coverArtUpdatedAt": "2026-12-17T15:09:19.120285+00:00",
     "submittedByUserId": "2712e04e-461b-4d23-81ae-e40b429128a8",
     "submittedByUsername": "starhermit",
     "hosting": {
@@ -22,9 +22,9 @@
       "pinnedCommitSha": null,
       "deployedCommitSha": null,
       "deployError": null,
-      "deployedAt": "2026-12-16T17:47:00.351942+00:00",
+      "deployedAt": "2026-12-17T15:09:19.097318+00:00",
       "externalLaunchUrl": null,
-      "engineVersion": "1.62.0",
+      "engineVersion": "1.71.0",
       "deployWarning": null
     },
     "description": "Weave between three lanes of traffic and use well-timed boosts to race to the finish.",
@@ -36,10 +36,10 @@
     "links": [],
     "isDisabled": false
   },
-  "publishedAt": "2026-12-16T17:47:01.812Z",
-  "sourceCommit": "49fd3627283f7acaa95a818968df45d500e1883c",
-  "bytesReceived": 2820174,
-  "archiveSha256": "97241d36bb0f4c77b6f3d290acb93df703817171c4737509688c73383c41fc1e",
+  "publishedAt": "2026-12-17T15:09:19.248Z",
+  "sourceCommit": "ef1cb36dc1b5082f197e5a5485c6e6f6ec557ac2",
+  "bytesReceived": 2820362,
+  "archiveSha256": "ab4b842e792ab637fa1bbcf9de5e8342ce0a735d767f5b3a70372b77c570f795",
   "indexSha256": "38711839a846609ed387e6de075fa03853914bccf92985926abb60b296dbffb9",
   "result": {
     "staged": false,
@@ -48,10 +48,10 @@
     "clientPublished": true,
     "serverImageLoaded": false,
     "imageDigest": null,
-    "bytesReceived": 2820174,
+    "bytesReceived": 2820362,
     "mode": "replace",
     "filesRemoved": 0,
-    "engineVersion": "1.62.0",
+    "engineVersion": "1.71.0",
     "deployWarning": null
   },
   "liveVerification": {
