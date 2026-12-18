@@ -7,7 +7,7 @@
 | Genre | Single-player arcade lane-switching racer, short stages |
 | Players | 1; scores posted to the StarHermit high-score board |
 | Session length | 25–70 s per stage; 3–10 min per sitting |
-| Platforms | StarHermit engine 1.71.0 (host API 1.70), native and web, desktop and mobile |
+| Platforms | StarHermit engine 1.72.0 (host API 1.71), native and web, desktop and mobile |
 | Rendering | `starhermit:scene` (three.js-like) road under an immediate-mode `starhermit:ui` shell |
 | Simulation | Fixed 60 Hz deterministic step on the runtime's fixed updates, seeded PRNG, replayable |
 
@@ -15,7 +15,7 @@
 
 | Path | Responsibility |
 |---|---|
-| `starhermit.txt` | Manifest with `engine.entry=native/main.ts`, API 1.70, controls, and `server=score-script.js`. |
+| `starhermit.txt` | Manifest with `engine.entry=native/main.ts`, API 1.71, controls, and `server=score-script.js`. |
 | `index.html`, `starhermit-files.json` | The engine's web loader and file index, written by `npm run package` (never edit; re-run after every change). |
 | `native/main.ts` | Entry: phase machine (title with attract scene → play ⇄ paused → results), input, fixed-step loop, results, lifecycle. |
 | `native/screens.ts` | Every screen and the HUD in `starhermit:ui`. |
@@ -162,7 +162,7 @@ Panels are centred, at most 560 px wide, and scroll inside when taller than the 
 
 **Shape language and motion** are the browser build's: chunky cars (rounded bodies with lights, hubs and bumpers on detailed scenery; the player `#ffcc33` with a spoiler), teal pads with white chevrons, lane-change banking, the 5.4 m-high chase camera pulling back 2.2 m while boosting, a crash roll and shake, speed lines and additive exhaust while boosting, pulsing pads, an idle bob.
 
-**Graphics.** StarHermit 1.71 offers Auto and Custom. The game uses the detected level's art presets and requests the level's shadows, ambient occlusion, bloom, grade and anti-aliasing. The runtime applies the player's Custom caps to those requests.
+**Graphics.** StarHermit 1.72 offers Auto and Custom. The game uses the detected level's art presets and requests the level's shadows, ambient occlusion, bloom, grade and anti-aliasing. The runtime applies the player's Custom caps to those requests.
 
 | Tier | Shadows | AO | Bloom / grade | AA | Reflections | Scenery detail | Boost effects | Materials, LOD, trees, cloud octaves |
 |---|---|---|---|---|---|---|---|---|
